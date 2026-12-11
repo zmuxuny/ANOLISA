@@ -3777,6 +3777,65 @@ function mountAgentHealthSection(sectionName, deferredApiNames) {
   return { calls, driver, intervals, render, peek, unmount };
 }
 
+for (const [sectionName, readHealth] of [
+  ['AgentStatusSection', 'fetchAgentProcessHealth'],
+  ['AgentActivitySection', 'fetchAgentHealth'],
+]) {
+  test(`agent health: ${sectionName} lets a slow poll settle before starting another`, async () => {
+    const ctx = mountAgentHealthSection(sectionName, [readHealth]);
+    ctx.render();
+    const reads = ctx.calls[readHealth];
+    const tick = ctx.intervals[0];
+    assert.equal(reads.length, 1);
+
+    tick();
+    tick();
+    assert.equal(reads.length, 1, 'a timer tick must not replace a pending read');
+    assert.equal(reads[0].args[0].signal.aborted, false);
+
+    reads[0].resolve({ agents: [], warnings: [], last_scan_time: 123 });
+    await settle();
+    tick();
+    assert.equal(reads.length, 2, 'the next tick starts a read after success');
+
+    reads[1].reject(new Error('temporary connection error'));
+    await settle();
+    tick();
+    assert.equal(reads.length, 3, 'the next tick starts a read after failure');
+
+    ctx.unmount();
+    assert.equal(reads[2].args[0].signal.aborted, true);
+    reads[2].resolve({ agents: [] });
+    await settle();
+  });
+}
+
+test('agent health: a stalled process read times out and the next poll recovers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ctx = mountAgentHealthSection('AgentStatusSection', ['fetchAgentProcessHealth']);
+  ctx.render();
+  const reads = ctx.calls.fetchAgentProcessHealth;
+  const signal = reads[0].args[0].signal;
+  signal.addEventListener('abort', () => reads[0].reject(signal.reason), { once: true });
+
+  t.mock.timers.tick(59_999);
+  ctx.intervals[0]();
+  assert.equal(reads.length, 1);
+  assert.equal(signal.aborted, false);
+
+  t.mock.timers.tick(1);
+  assert.equal(signal.aborted, true);
+  await new Promise(setImmediate);
+  assert.ok(elementText(ctx.peek()).includes('ah.requestTimedOut'));
+
+  ctx.intervals[0]();
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ agents: [], last_scan_time: 123 });
+  await new Promise(setImmediate);
+  assert.ok(!elementText(ctx.peek()).includes('ah.requestTimedOut'));
+  ctx.unmount();
+});
+
 test('health interruptions: filter-change error clears stale rows while background poll error preserves them', async () => {
   const ctx = mountAgentHealthSection('InterruptionSection', ['fetchInterruptions']);
   const event = (id) => ({

@@ -157,6 +157,14 @@ const ActivityMetric: React.FC<{ label: string; value: number; locale: string }>
   </div>
 );
 
+// Allow slow responses to finish while keeping stalled reads bounded.
+function scheduleHealthReadTimeout(controller: AbortController, message: string): () => void {
+  const timeout = setTimeout(() => controller.abort(new Error(message)), 60_000);
+  const clear = () => clearTimeout(timeout);
+  controller.signal.addEventListener('abort', clear, { once: true });
+  return clear;
+}
+
 const AgentActivitySection: React.FC = () => {
   const { t } = useI18n();
   const locale = useLocaleTag();
@@ -173,9 +181,10 @@ const AgentActivitySection: React.FC = () => {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    const clearReadTimeout = scheduleHealthReadTimeout(controller, t('ah.requestTimedOut'));
     try {
       const data = await fetchAgentHealth({ signal: controller.signal });
-      if (version !== pollVersionRef.current) return;
+      if (version !== pollVersionRef.current || controller.signal.aborted) return;
       setAgents(Array.isArray(data?.agents) ? data.agents : []);
       setWarnings(Array.isArray(data?.warnings) ? data.warnings : []);
       setError(null);
@@ -185,6 +194,7 @@ const AgentActivitySection: React.FC = () => {
         setError(requestError instanceof Error ? requestError.message : t('ah.requestFailed'));
       }
     } finally {
+      clearReadTimeout();
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
@@ -194,7 +204,9 @@ const AgentActivitySection: React.FC = () => {
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(refresh, 30_000);
+    const timer = setInterval(() => {
+      if (!abortControllerRef.current) void refresh();
+    }, 30_000);
     return () => {
       clearInterval(timer);
       pollVersionRef.current += 1;
@@ -969,13 +981,14 @@ const AgentStatusSection: React.FC<{ addToast: (msg: string) => void }> = ({ add
     refreshAbortRef.current?.abort();
     const controller = new AbortController();
     refreshAbortRef.current = controller;
+    const clearReadTimeout = scheduleHealthReadTimeout(controller, t('ah.requestTimedOut'));
     try {
       // Fetch all at once (including client/worker), then group by parent_pid under each main card
       const data = await fetchAgentProcessHealth({
         includeClients: true,
         signal: controller.signal,
       });
-      if (version !== refreshVersionRef.current) return;
+      if (version !== refreshVersionRef.current || controller.signal.aborted) return;
       const agentRows = Array.isArray(data?.agents) ? data.agents : [];
       setAgents(agentRows.filter(a => a.role === 'gateway'));
       setClientAgents(agentRows.filter(a => a.role !== 'gateway'));
@@ -1013,6 +1026,7 @@ const AgentStatusSection: React.FC<{ addToast: (msg: string) => void }> = ({ add
         setError(e instanceof Error && e.message ? e.message : t('ah.requestFailed'));
       }
     } finally {
+      clearReadTimeout();
       if (refreshAbortRef.current === controller) {
         refreshAbortRef.current = null;
       }
@@ -1081,7 +1095,9 @@ const AgentStatusSection: React.FC<{ addToast: (msg: string) => void }> = ({ add
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(refresh, 10_000);
+    const timer = setInterval(() => {
+      if (!refreshAbortRef.current) void refresh();
+    }, 10_000);
     return () => {
       clearInterval(timer);
       refreshVersionRef.current += 1;

@@ -105,6 +105,8 @@ press **Query**; the observability pages load the last 24 hours immediately.
 Live Agent health plus the interruption inbox: every unresolved event with its type, severity,
 session, and conversation. **Resolve** closes an event, **Details** opens the captured evidence.
 The latency panel switches between the last 24 hours, 7 days, and 30 days.
+The process and activity panels let a pending request finish across refresh ticks. A request that
+takes more than one minute times out and the next refresh can retry.
 
 The **Prompt cache** panel below the Agent cards uses the same range. Each row is one Agent,
 provider, and model with its token-weighted hit rate, the rate of the preceding window of the same
